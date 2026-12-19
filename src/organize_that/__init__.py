@@ -1,5 +1,6 @@
 from pathlib import Path
 import shutil
+import argparse
 
 CATEGORIES = {
     ".png": "Images",
@@ -20,15 +21,32 @@ def unique_path(dest: Path) -> Path:
             return candidate
         counter += 1
 
-def main() -> None:
-    folder = Path("test_downloads")
+def organize(folder: Path, dry_run: bool = False) -> None:
     for item in list(folder.iterdir()):
         if not item.is_file():
             continue
         category = CATEGORIES.get(item.suffix.lower(), "Other")
         dest_folder = folder / category
-        dest_folder.mkdir(exist_ok=True)
         final_path = unique_path(dest_folder / item.name)
-        shutil.move(item, final_path)
-        print(f"Moved {item.name} -> {category}/")
-        print(f"{item.name} would go to {category}/")
+
+        if dry_run:
+            print(f"[dry run] Would move {item.name} -> {category}/{final_path.name}")
+        else:
+            dest_folder.mkdir(exist_ok=True)
+            shutil.move(item, final_path)
+            print(f"Moved {item.name} -> {category}/{final_path.name}")
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Organize a folder by file type.")
+    parser.add_argument("--folder", default="test_downloads", help="folder to organize")
+    parser.add_argument("--dry-run", action="store_true", help="preview without moving")
+    args = parser.parse_args()
+
+    folder = Path(args.folder)
+    if not folder.is_dir():
+        print(f"Error: {folder} is not a folder.")
+        return
+
+    organize(folder, args.dry_run)
+        
+
