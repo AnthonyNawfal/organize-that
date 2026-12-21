@@ -1,7 +1,16 @@
 from pathlib import Path
+from rich.console import Console
+from rich.markup import escape
+from rich.table import Table
 import shutil
 import argparse
 import json
+
+table = Table(title="Summary")
+table.add_column("Category")
+table.add_column("Files", justify="right")
+table.add_row("Images", "4")
+console.print(table)
 
 CATEGORIES = {
     ".png": "Images",
@@ -10,6 +19,7 @@ CATEGORIES = {
     ".gif": "Images",
     ".webp": "Images",
     ".svg": "Images",
+    ".heic": "Images",
     ".docx": "Documents",
     ".txt": "Documents",
     ".pdf": "Documents",
@@ -20,6 +30,7 @@ CATEGORIES = {
     ".mkv": "Videos",
     ".mp3": "Audio",
     ".wav": "Audio",
+    ".aac": "Audio",
     ".zip": "Archives",
     ".rar": "Archives",
     ".7z": "Archives",
@@ -27,12 +38,14 @@ CATEGORIES = {
     ".msi": "Installers",
     ".py": "Code",
     ".js": "Code",
-    ".html": "Code"
+    ".html": "Code",
+    ".msix": "Installers"
 }
 
 LOG_NAME = ".organize_that_log.json"
 SKIP_SUFFIXES = {".crdownload", ".part", ".tmp"}
 SKIP_NAMES = {"desktop.ini"}
+console = Console()
 
 def get_category(item: Path) -> str:
     if item.name.lower().startswith("screenshot"):
@@ -59,37 +72,52 @@ def unique_path(dest: Path) -> Path:
             return candidate
         counter += 1
 
-def organize(folder: Path, dry_run: bool, verbose:bool) -> None:
+def plural(count: int) -> str:
+    word = "file" if count == 1 else "files"
+    return f"{count} {word}"
+
+def collect_items(folder: Path, recheck: bool) -> list[Path]:
+    items = list(folder.iterdir())
+    other = folder / "Other"
+    if recheck and other.is_dir():
+        items += list(other.iterdir())
+    return items
+
+def organize(folder: Path, dry_run: bool, verbose:bool, recheck: bool) -> None:
     moves = []
     skipped = 0
     would_move = 0
-    for item in list(folder.iterdir()):
+    for item in collect_items(folder, recheck):
         if should_skip(item):
             if  verbose:
-                print(f"Verbose:Skipped {item.name}")
+                console.print(f"[dim]Verbose:Skipped {escape(item.name)}[/dim]")
             skipped += 1
             continue
         category = get_category(item)
+        if item.parent == folder / "Other" and category == "Other": 
+            continue
         dest_folder = folder / category
         final_path = unique_path(dest_folder / item.name)
+        name = escape(item.name)
+        new_name = escape(final_path.name)
 
         if dry_run:
-            print(f"[dry run] Would move {item.name} -> {category}/{final_path.name}")
+            console.print(f"[yellow]DRY RUN[/yellow] {name} [dim]->[/dim] [cyan]{category}/[/cyan]{new_name}")
             would_move += 1
         else:
             dest_folder.mkdir(exist_ok=True)
             shutil.move(item, final_path)
             moves.append({"from": str(item), "to": str(final_path)})
-            print(f"Moved {item.name} -> {category}/{final_path.name}")
+            console.print(f"[green]Moved[/green] {name} [dim]->[/dim] [cyan]{category}/[/cyan]{new_name}")
 
     if dry_run:
-        print(f"Dry run: {would_move} files would move, {skipped} skipped.")
+        console.print(f"[bold yellow]Dry run:[/bold yellow] {plural(would_move)} would move, {plural(skipped)} skipped.")
     elif moves:
         log_file = folder / LOG_NAME
         log_file.write_text(json.dumps(moves, indent=2))
-        print(f"Done. Moved {len(moves)} files, skipped {skipped} files. Undo with --undo.")
+        console.print(f"[bold green]Done.[/bold green] Moved {plural(len(moves))}, skipped {plural(skipped)}. Undo with --undo.")
     elif not dry_run:
-        print(f"Nothing to move. Skipped {skipped} files.")
+        print(f"[bold]Nothing to move.[/bold] Skipped {plural(skipped)}.")
 
 def undo(folder: Path) -> None:
     log_file = folder / LOG_NAME
@@ -105,7 +133,7 @@ def undo(folder: Path) -> None:
             continue
         target = unique_path(original)
         shutil.move(current, target)
-        print(f"Restored {target.name}")
+        console.print(f"[green]Restored[/green] {target.name}")
         try:
             current.parent.rmdir()
         except OSError:
@@ -119,16 +147,17 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="preview without moving")
     parser.add_argument("--undo", action="store_true", help="undo the last run")
     parser.add_argument("--verbose", action="store_true", help="enable verbose output")
+    parser.add_argument("--recheck", action="store_true", help="recheck the other for new files")
     args = parser.parse_args()
 
     folder = Path(args.folder)
     if not folder.is_dir():
-        print(f"Error: {folder} is not a folder.")
+        print(f"[bold red]Error:[/bold red] {escape(str(folder))} is not a folder.")
         return
 
     if args.undo:
         undo(folder)
     else:
-        organize(folder, args.dry_run, args.verbose)
+        organize(folder, args.dry_run, args.verbose, args.recheck)
         
 
