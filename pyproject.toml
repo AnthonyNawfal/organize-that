@@ -1,7 +1,7 @@
 [project]
 name = "organize-that"
 version = "0.1.0"
-description = "Add your description here"
+description = "Sorts your messy folders into tidy categories"
 readme = "README.md"
 authors = [
     { name = "AnthonyNawfal", email = "anthonynawfal550@gmail.com" }

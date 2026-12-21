@@ -147,11 +147,12 @@ def undo(folder: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Organize a folder by file type.")
-    parser.add_argument("--folder", default="test_downloads", help="folder to organize")
+    parser.add_argument("--folder", default=str(Path.home() / "Downloads"), help="folder to organize (default: your Downloads)",)
     parser.add_argument("--dry-run", action="store_true", help="preview without moving")
     parser.add_argument("--undo", action="store_true", help="undo the last run")
     parser.add_argument("--verbose", action="store_true", help="enable verbose output")
     parser.add_argument("--recheck", action="store_true", help="recheck the other for new files")
+    parser.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
     args = parser.parse_args()
 
     folder = Path(args.folder)
@@ -162,6 +163,11 @@ def main() -> None:
     if args.undo:
         undo(folder)
     else:
+        if not args.dry_run and not args.yes:
+            answer = input(f"Organnize {folder}? [y/N] ")
+            if answer.lower() != "y":
+                console.print("Cancelled.")
+                return
         organize(folder, args.dry_run, args.verbose, args.recheck)
         
 
