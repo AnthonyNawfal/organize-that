@@ -6,12 +6,6 @@ import shutil
 import argparse
 import json
 
-table = Table(title="Summary")
-table.add_column("Category")
-table.add_column("Files", justify="right")
-table.add_row("Images", "4")
-console.print(table)
-
 CATEGORIES = {
     ".png": "Images",
     ".jpg": "Images",
@@ -87,10 +81,11 @@ def organize(folder: Path, dry_run: bool, verbose:bool, recheck: bool) -> None:
     moves = []
     skipped = 0
     would_move = 0
+    counts = {}
     for item in collect_items(folder, recheck):
         if should_skip(item):
             if  verbose:
-                console.print(f"[dim]Verbose:Skipped {escape(item.name)}[/dim]")
+                console.print(f"[dim]Skipped {escape(item.name)}[/dim]")
             skipped += 1
             continue
         category = get_category(item)
@@ -108,6 +103,7 @@ def organize(folder: Path, dry_run: bool, verbose:bool, recheck: bool) -> None:
             dest_folder.mkdir(exist_ok=True)
             shutil.move(item, final_path)
             moves.append({"from": str(item), "to": str(final_path)})
+            counts[category] = counts.get(category, 0) + 1
             console.print(f"[green]Moved[/green] {name} [dim]->[/dim] [cyan]{category}/[/cyan]{new_name}")
 
     if dry_run:
@@ -116,13 +112,21 @@ def organize(folder: Path, dry_run: bool, verbose:bool, recheck: bool) -> None:
         log_file = folder / LOG_NAME
         log_file.write_text(json.dumps(moves, indent=2))
         console.print(f"[bold green]Done.[/bold green] Moved {plural(len(moves))}, skipped {plural(skipped)}. Undo with --undo.")
-    elif not dry_run:
-        print(f"[bold]Nothing to move.[/bold] Skipped {plural(skipped)}.")
+
+        table = Table(title="Summary")
+        table.add_column("Category")
+        table.add_column("Files", justify="right")
+        for cat, count in counts.items():
+            table.add_row(cat, str(count))
+        table.add_row("[bold]Total[/bold]", f"[bold]{len(moves)}[/bold]")
+        console.print(table)
+    else:
+        console.print(f"[bold]Nothing to move.[/bold] Skipped {plural(skipped)}.")
 
 def undo(folder: Path) -> None:
     log_file = folder / LOG_NAME
     if not log_file.exists():
-        print("Nothing to undo.")
+        console.print("[bold]Nothing to undo.[/bold]")
         return
 
     moves = json.loads(log_file.read_text())
@@ -133,7 +137,7 @@ def undo(folder: Path) -> None:
             continue
         target = unique_path(original)
         shutil.move(current, target)
-        console.print(f"[green]Restored[/green] {target.name}")
+        console.print(f"[green]Restored[/green] {escape(target.name)}")
         try:
             current.parent.rmdir()
         except OSError:
@@ -152,7 +156,7 @@ def main() -> None:
 
     folder = Path(args.folder)
     if not folder.is_dir():
-        print(f"[bold red]Error:[/bold red] {escape(str(folder))} is not a folder.")
+        console.print(f"[bold red]Error:[/bold red] {escape(str(folder))} is not a folder.")
         return
 
     if args.undo:
