@@ -4,42 +4,42 @@ from rich.markup import escape
 from rich.table import Table
 import shutil
 import argparse
-import json
+import json 
 
-CATEGORIES = {
-    ".png": "Images",
-    ".jpg": "Images",
-    ".jpeg": "Images",
-    ".gif": "Images",
-    ".webp": "Images",
-    ".svg": "Images",
-    ".heic": "Images",
-    ".docx": "Documents",
-    ".txt": "Documents",
-    ".pdf": "Documents",
-    ".xlsx": "Spreadsheets",
-    ".csv": "Spreadsheets",
-    ".mp4": "Videos",
-    ".mov": "Videos",
-    ".mkv": "Videos",
-    ".mp3": "Audio",
-    ".wav": "Audio",
-    ".aac": "Audio",
-    ".zip": "Archives",
-    ".rar": "Archives",
-    ".7z": "Archives",
-    ".exe": "Installers",
-    ".msi": "Installers",
-    ".py": "Code",
-    ".js": "Code",
-    ".html": "Code",
-    ".msix": "Installers"
+console = Console()
+
+DEFAULT_CATEGORIES = {
+    "Images": [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".heic"],
+    "Documents": [".docx", ".txt", ".pdf"],
+    "Spreadsheets": [".xlsx", ".csv"],
+    "Videos": [".mp4", ".mov", ".mkv"],
+    "Audio": [".mp3", ".wav", ".aac"],
+    "Archives": [".zip", ".rar", ".7z"],
+    "Installers": [".exe", ".msi", ".msix"],
+    "Code": [".py", ".js", ".html"],
 }
+
+CONFIG_PATH = Path.home() / ".organize_that_config.json"
+
+def load_categories() -> dict[str, str]:
+    data = DEFAULT_CATEGORIES
+    if CONFIG_PATH.exists():
+        try:
+            data = json.loads(CONFIG_PATH.read_text())
+        except json.JSONDecodeError:
+            console.print("[bold red]Config file is broken, using defaults.[/bold red]")
+
+    lookup = {}
+    for category, extensions in data.items():
+        for ext in extensions:
+            lookup[ext.lower()] = category
+    return lookup
+
+CATEGORIES = load_categories()
 
 LOG_NAME = ".organize_that_log.json"
 SKIP_SUFFIXES = {".crdownload", ".part", ".tmp"}
 SKIP_NAMES = {"desktop.ini"}
-console = Console()
 
 def get_category(item: Path) -> str:
     if item.name.lower().startswith("screenshot"):
@@ -76,6 +76,16 @@ def collect_items(folder: Path, recheck: bool) -> list[Path]:
     if recheck and other.is_dir():
         items += list(other.iterdir())
     return items
+
+def count_movable(folder: Path, recheck: bool) -> int:
+    count = 0
+    for item in collect_items(folder, recheck):
+        if should_skip(item):
+            continue
+        if item.parent == folder / "Other" and get_category(item) == "Other":
+            continue
+        count += 1
+    return count
 
 def organize(folder: Path, dry_run: bool, verbose:bool, recheck: bool) -> None:
     moves = []
@@ -145,29 +155,67 @@ def undo(folder: Path) -> None:
 
     log_file.unlink()
 
+def init_config() -> None:
+    if CONFIG_PATH.exists():
+        console.print(f"Config already exists: {escape(str(CONFIG_PATH))}")
+        return
+    CONFIG_PATH.write_text(json.dumps(DEFAULT_CATEGORIES, indent=2))
+    console.print(f"[green]Created[/green] {escape(str(CONFIG_PATH))}")
+
+def list_categories() -> None: 
+    grouped = {}
+    for ext, category in CATEGORIES.items():
+        grouped.setdefault(category, []).append(ext)
+
+    table = Table(title="Categories")
+    table.add_column("Category")
+    table.add_column("Extensions")
+    for category, extensions in grouped.items():
+        table.add_row(category, " ".join(sorted(extensions)))
+    console.print(table)
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Organize a folder by file type.")
-    parser.add_argument("--folder", default=str(Path.home() / "Downloads"), help="folder to organize (default: your Downloads)",)
+    parser.add_argument(
+        "--folder",
+        default=str(Path.home() / "Downloads"),
+        help="folder to organize (default: your Downloads)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="preview without moving")
     parser.add_argument("--undo", action="store_true", help="undo the last run")
     parser.add_argument("--verbose", action="store_true", help="enable verbose output")
     parser.add_argument("--recheck", action="store_true", help="recheck the other for new files")
     parser.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+    parser.add_argument("--init-config", action="store_true", help="create an editable config file")
+    parser.add_argument("--list-categories", action="store_true", help="show the current rules")
     args = parser.parse_args()
 
-    folder = Path(args.folder)
+    if args.init_config:
+        init_config()
+        return
+
+    if args.list_categories:
+        list_categories()
+        return
+
+    folder = Path(args.folder).expanduser()
     if not folder.is_dir():
         console.print(f"[bold red]Error:[/bold red] {escape(str(folder))} is not a folder.")
         return
 
     if args.undo:
         undo(folder)
-    else:
-        if not args.dry_run and not args.yes:
-            answer = input(f"Organnize {folder}? [y/N] ")
-            if answer.lower() != "y":
-                console.print("Cancelled.")
-                return
-        organize(folder, args.dry_run, args.verbose, args.recheck)
+        return
+   
+    if not args.dry_run and not args.yes:
+        count = count_movable(folder, args.recheck)
+        if count == 0:
+            console.print("[bold]Nothing to move.[/bold]")
+            return
+        answer = input(f"Organize {folder} ({plural(count)})? [y/N] ")
+        if answer.strip().lower() != "y":
+            console.print("Cancelled.")
+            return
+    organize(folder, args.dry_run, args.verbose, args.recheck)
         
 
