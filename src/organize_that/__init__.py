@@ -8,7 +8,7 @@ import json
 import re
 from PIL import Image
 from mutagen import File as AudioFile
-
+from datetime import datetime
 
 console = Console()
 
@@ -81,7 +81,7 @@ def collect_items(folder: Path, recheck: bool) -> list[Path]:
     items = list(folder.iterdir())
     other = folder / "Other"
     if recheck and other.is_dir():
-        items += list(other.iterdir())
+        items += list(other.rglob("*"))
     return items
 
 def count_movable(folder: Path, recheck: bool) -> int:
@@ -89,7 +89,7 @@ def count_movable(folder: Path, recheck: bool) -> int:
     for item in collect_items(folder, recheck):
         if should_skip(item):
             continue
-        if item.parent == folder / "Other" and get_category(item) == "Other":
+        if folder / "Other" in item.parents and get_category(item) == "Other":
             continue
         count += 1
     return count
@@ -99,20 +99,17 @@ def safe_name(text: str) -> str:
     return cleaned[:50]
 
 def get_subfolder(item: Path) -> str | None:
-    suffix = item.suffix.lower()
-    try:
-        if suffix in IMAGE_SUFFIXES:
+    if item.suffix.lower() in IMAGE_SUFFIXES:
+        try:
             with Image.open(item) as img:
                 exif = img.getexif()
                 taken = exif.get_ifd(0x8769).get(36867) or exif.get(306)
-            if taken:
-                return str(taken)[:7].replace(":", "-")
-        elif suffix in AUDIO_SUFFIXES:
-            audio = AudioFile(item, easy=True)
-            if audio is not None and audio.get("artist"):
-                return safe_name(audio["artist"][0]) or None
-    except Exception:
-        return None
+            year = str(taken)[:4]
+            if year.isdigit():
+                return year
+        except Exception:
+            pass
+    return str(datetime.fromtimestamp(item.stat().st_mtime).year)
 
 def organize(folder: Path, dry_run: bool, verbose:bool, recheck: bool, deep: bool) -> None:
     moves = []
@@ -126,7 +123,7 @@ def organize(folder: Path, dry_run: bool, verbose:bool, recheck: bool, deep: boo
             skipped += 1
             continue
         category = get_category(item)
-        if item.parent == folder / "Other" and category == "Other": 
+        if folder / "Other" in item.parents and category == "Other":
             continue
         dest_folder = folder / category
         if deep:
@@ -172,7 +169,7 @@ def organize(folder: Path, dry_run: bool, verbose:bool, recheck: bool, deep: boo
 
 def deepen(folder: Path, dry_run: bool) -> None:
     moves = []
-    for category in ["Images", "Screenshots", "Audio"]:
+    for category in sorted({*CATEGORIES.values(), "Screenshots", "Other"}):
         category_folder = folder / category
         if not category_folder.is_dir():
             continue
