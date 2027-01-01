@@ -5,18 +5,23 @@ from rich.table import Table
 import shutil
 import argparse
 import json 
+import re
+from PIL import Image
+from mutagen import File as AudioFile
+
 
 console = Console()
 
 DEFAULT_CATEGORIES = {
-    "Images": [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".heic"],
+    "Images": [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".heic", ".tiff"],
     "Documents": [".docx", ".txt", ".pdf"],
     "Spreadsheets": [".xlsx", ".csv"],
     "Videos": [".mp4", ".mov", ".mkv"],
-    "Audio": [".mp3", ".wav", ".aac"],
+    "Audio": [".mp3", ".wav", ".aac", ".flac", ".m4a", ".ogg"],
     "Archives": [".zip", ".rar", ".7z"],
     "Installers": [".exe", ".msi", ".msix"],
     "Code": [".py", ".js", ".html"],
+    "Book": [".epub", ".mobi"],
 }
 
 CONFIG_PATH = Path.home() / ".organize_that_config.json"
@@ -40,6 +45,8 @@ CATEGORIES = load_categories()
 LOG_NAME = ".organize_that_log.json"
 SKIP_SUFFIXES = {".crdownload", ".part", ".tmp"}
 SKIP_NAMES = {"desktop.ini"}
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".tiff", ".webp"}
+AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac"}
 
 def get_category(item: Path) -> str:
     if item.name.lower().startswith("screenshot"):
@@ -87,7 +94,27 @@ def count_movable(folder: Path, recheck: bool) -> int:
         count += 1
     return count
 
-def organize(folder: Path, dry_run: bool, verbose:bool, recheck: bool) -> None:
+def safe_name(text: str) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*]', "", text).strip().strip(".")
+    return cleaned[:50]
+
+def get_subfolder(item: Path) -> str | None:
+    suffix = item.suffix.lower()
+    try:
+        if suffix in IMAGE_SUFFIXES:
+            with Image.open(item) as img:
+                exif = img.getexif()
+                taken = exif.get_ifd(0x8769).get(36867) or exif.get(306)
+            if taken:
+                return str(taken)[:7].replace(":", "-")
+        elif suffix in AUDIO_SUFFIXES:
+            audio = AudioFile(item, easy=True)
+            if audio is not None and audio.get("artist"):
+                return safe_name(audio["artist"][0]) or None
+    except Exception:
+        return None
+
+def organize(folder: Path, dry_run: bool, verbose:bool, recheck: bool, deep: bool) -> None:
     moves = []
     skipped = 0
     would_move = 0
@@ -102,19 +129,29 @@ def organize(folder: Path, dry_run: bool, verbose:bool, recheck: bool) -> None:
         if item.parent == folder / "Other" and category == "Other": 
             continue
         dest_folder = folder / category
+        if deep:
+            sub = get_subfolder(item)
+            if sub:
+                dest_folder = dest_folder / sub
         final_path = unique_path(dest_folder / item.name)
         name = escape(item.name)
         new_name = escape(final_path.name)
+        shown = escape(dest_folder.relative_to(folder).as_posix())
 
         if dry_run:
-            console.print(f"[yellow]DRY RUN[/yellow] {name} [dim]->[/dim] [cyan]{category}/[/cyan]{new_name}")
+            console.print(f"[yellow]DRY RUN[/yellow] {name} [dim]->[/dim] [cyan]{shown}/[/cyan]{new_name}")
             would_move += 1
         else:
-            dest_folder.mkdir(exist_ok=True)
-            shutil.move(item, final_path)
+            try:
+                dest_folder.mkdir(parents=True, exist_ok=True)
+                shutil.move(item, final_path)
+            except OSError as error:
+                console.print(f"[red]Could not move[/red] {name}: {escape(str(error))}")
+                continue
             moves.append({"from": str(item), "to": str(final_path)})
+            (folder / LOG_NAME).write_text(json.dumps(moves, indent=2))
             counts[category] = counts.get(category, 0) + 1
-            console.print(f"[green]Moved[/green] {name} [dim]->[/dim] [cyan]{category}/[/cyan]{new_name}")
+            console.print(f"[green]Moved[/green] {name} [dim]->[/dim] [cyan]{shown}/[/cyan]{new_name}")
 
     if dry_run:
         console.print(f"[bold yellow]Dry run:[/bold yellow] {plural(would_move)} would move, {plural(skipped)} skipped.")
@@ -133,6 +170,34 @@ def organize(folder: Path, dry_run: bool, verbose:bool, recheck: bool) -> None:
     else:
         console.print(f"[bold]Nothing to move.[/bold] Skipped {plural(skipped)}.")
 
+def deepen(folder: Path, dry_run: bool) -> None:
+    moves = []
+    for category in ["Images", "Screenshots", "Audio"]:
+        category_folder = folder / category
+        if not category_folder.is_dir():
+            continue
+        for item in list(category_folder.iterdir()):
+            if should_skip(item):
+                continue
+            sub = get_subfolder(item)
+            if not sub:
+                continue
+            final_path = unique_path(category_folder / sub / item.name)
+            shown = escape(final_path.relative_to(folder).as_posix())
+            if dry_run:
+                console.print(f"[yellow]DRY RUN[/yellow] {escape(item.name)} [dim]->[/dim] [cyan]{shown}[/cyan]")
+                continue
+            try:
+                final_path.parent.mkdir(exist_ok=True)
+                shutil.move(item, final_path)
+            except OSError as error:
+                console.print(f"[red]Could not move[/red] {escape(item.name)}: {escape(str(error))}")
+                continue
+            moves.append({"from": str(item), "to": str(final_path)})
+            (folder / LOG_NAME).write_text(json.dumps(moves, indent=2))
+            console.print(f"[green]Moved[/green] {escape(item.name)} [dim]->[/dim] [cyan]{shown}[/cyan]")
+    if not dry_run:
+        console.print(f"[bold green]Done.[/bold green] Moved {plural(len(moves))}")
 def undo(folder: Path) -> None:
     log_file = folder / LOG_NAME
     if not log_file.exists():
@@ -148,10 +213,13 @@ def undo(folder: Path) -> None:
         target = unique_path(original)
         shutil.move(current, target)
         console.print(f"[green]Restored[/green] {escape(target.name)}")
-        try:
-            current.parent.rmdir()
-        except OSError:
-            pass
+        parent = current.parent
+        while parent != folder:
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
 
     log_file.unlink()
 
@@ -188,6 +256,8 @@ def main() -> None:
     parser.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
     parser.add_argument("--init-config", action="store_true", help="create an editable config file")
     parser.add_argument("--list-categories", action="store_true", help="show the current rules")
+    parser.add_argument("--deep", action="store_true", help="sort into subfolders using file meta data")
+    parser.add_argument("--deepen", action="store_true", help="add subfolders to already sorted folders")
     args = parser.parse_args()
 
     if args.init_config:
@@ -206,7 +276,11 @@ def main() -> None:
     if args.undo:
         undo(folder)
         return
-   
+
+    if args.deepen:
+        deepen(folder, args.dry_run)
+        return
+    
     if not args.dry_run and not args.yes:
         count = count_movable(folder, args.recheck)
         if count == 0:
@@ -216,6 +290,6 @@ def main() -> None:
         if answer.strip().lower() != "y":
             console.print("Cancelled.")
             return
-    organize(folder, args.dry_run, args.verbose, args.recheck)
+    organize(folder, args.dry_run, args.verbose, args.recheck, args.deep)
         
 
